@@ -3177,11 +3177,19 @@ standalone_note(
     span { loc = "member:Decl" }
 )
 
-warning(
+err(
     "interface-default-initializer",
     30521,
-    "initializing an interface variable with defaults is deprecated and may cause unexpected behavior",
-    span { loc = "expr:Expr", message = "initializing an interface variable with defaults is deprecated and may cause unexpected behavior. Please provide a compatible initializer or leave the variable uninitialized" }
+    "cannot default-initialize a value of interface type '~type:Type'",
+    span { loc = "location", message = "interface type '~type' has no default value because the concrete type of the value is unknown; initialize it with a value of a type that conforms to '~type'" },
+    variadic_note { cpp_name = "Field", message = "field '~field' has no initializer", span { loc = "field:Decl" } }
+)
+
+warning(
+    "zero-initialized-interface",
+    30524,
+    "-zero-initialize fills a value of interface type '~type:Type' with zeros",
+    span { loc = "location", message = "a zero value does not refer to any type that conforms to '~type'; assign a value of a conforming type before using it" }
 )
 
 --

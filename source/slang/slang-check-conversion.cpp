@@ -442,8 +442,11 @@ bool SemanticsVisitor::_readValueFromInitializerList(
         // on whether the type we are trying to read
         // is default-initializable.
         //
-        // For now, we will just pretend like everything
-        // is default-initializable and move along.
+        // A value of interface type never is. For now, we
+        // will pretend that everything else is.
+        if (outToExpr &&
+            diagnoseInterfaceDefaultInitialization(toType, fromInitializerListExpr->loc))
+            return false;
         return true;
     }
 
@@ -662,6 +665,88 @@ bool SemanticsVisitor::isCStyleType(Type* type, HashSet<Type*>& isVisit)
     }
 
     return cacheResult(true);
+}
+
+static bool hasNonDefaultInitializer(VarDeclBase* field)
+{
+    // A `DefaultConstructExpr` initializer is synthesized (for `-zero-initialize` or an
+    // `IDefaultInitializable` type) and default-initializes the field like no initializer would.
+    return field->initExpr && !as<DefaultConstructExpr>(field->initExpr);
+}
+
+Type* SemanticsVisitor::findDefaultInitializedInterfaceType(
+    Type* type,
+    VarDeclBase*& outField,
+    UInt depth)
+{
+    // This follows how IR lowering builds the default value of a type (`getDefaultVal`), which
+    // is what an initializer list falls back to for anything it leaves out. A struct that
+    // contains itself is reported elsewhere; the depth limit only ends the recursion.
+    type = unwrapModifiedType(type);
+    if (isInterfaceType(type))
+        return type;
+    if (depth >= kMaxTypeNestingDepth)
+        return nullptr;
+
+    if (auto arrayType = as<ArrayExpressionType>(type))
+    {
+        if (!arrayType->isUnsized())
+            return findDefaultInitializedInterfaceType(
+                arrayType->getElementType(),
+                outField,
+                depth + 1);
+    }
+    else if (auto tupleType = as<TupleType>(type))
+    {
+        for (Index i = 0; i < tupleType->getMemberCount(); i++)
+        {
+            if (auto found = findDefaultInitializedInterfaceType(
+                    tupleType->getMember(i),
+                    outField,
+                    depth + 1))
+                return found;
+        }
+    }
+    else if (auto structDeclRef = isDeclRefTypeOf<StructDecl>(type))
+    {
+        if (auto baseType = findBaseStructType(m_astBuilder, structDeclRef))
+        {
+            if (auto found = findDefaultInitializedInterfaceType(baseType, outField, depth + 1))
+                return found;
+        }
+        for (auto fieldDeclRef :
+             getMembersOfType<VarDecl>(m_astBuilder, structDeclRef, MemberFilterStyle::Instance))
+        {
+            if (hasNonDefaultInitializer(fieldDeclRef.getDecl()))
+                continue;
+            auto fieldType = getType(m_astBuilder, fieldDeclRef);
+            if (auto found = findDefaultInitializedInterfaceType(fieldType, outField, depth + 1))
+            {
+                if (!outField)
+                    outField = fieldDeclRef.getDecl();
+                return found;
+            }
+        }
+    }
+    return nullptr;
+}
+
+bool SemanticsVisitor::diagnoseInterfaceDefaultInitialization(
+    Type* type,
+    SourceLoc loc,
+    VarDeclBase* field)
+{
+    VarDeclBase* innerField = nullptr;
+    auto interfaceType = findDefaultInitializedInterfaceType(type, innerField);
+    if (!interfaceType)
+        return false;
+    Diagnostics::InterfaceDefaultInitializer diagnostic;
+    diagnostic.type = interfaceType;
+    diagnostic.location = loc;
+    if (auto noteField = innerField ? innerField : field)
+        diagnostic.fields.add({.field = noteField});
+    getSink()->diagnose(diagnostic);
+    return true;
 }
 
 Expr* SemanticsVisitor::_createCtorInvokeExpr(
@@ -965,7 +1050,11 @@ bool SemanticsVisitor::_readAggregateValueFromInitializerList(
             // We will let this case come through the front-end
             // as an `InitializerListExpr` with zero arguments,
             // and then have the IR generation logic deal with
-            // synthesizing default values.
+            // synthesizing default values. An interface type has
+            // no default value to synthesize.
+            if (outToExpr &&
+                diagnoseInterfaceDefaultInitialization(toType, fromInitializerListExpr->loc))
+                return false;
         }
     }
     else if (auto toVecType = as<VectorExpressionType>(toType))
@@ -988,8 +1077,8 @@ bool SemanticsVisitor::_readAggregateValueFromInitializerList(
                 auto defaultConstructExpr = m_astBuilder->create<DefaultConstructExpr>();
                 defaultConstructExpr->loc = fromInitializerListExpr->loc;
                 defaultConstructExpr->type = QualType(toType);
-
-                *outToExpr = defaultConstructExpr;
+                if (outToExpr)
+                    *outToExpr = defaultConstructExpr;
                 return true;
             }
 
@@ -1087,6 +1176,12 @@ bool SemanticsVisitor::_readAggregateValueFromInitializerList(
             }
             else
             {
+                // Every element of the result is a default value.
+                if (outToExpr && diagnoseInterfaceDefaultInitialization(
+                                     toElementType,
+                                     fromInitializerListExpr->loc))
+                    return false;
+
                 auto toMakeArrayFromElementExpr = m_astBuilder->create<MakeArrayFromElementExpr>();
                 toMakeArrayFromElementExpr->loc = fromInitializerListExpr->loc;
                 toMakeArrayFromElementExpr->type = QualType(toType);
@@ -1278,6 +1373,20 @@ bool SemanticsVisitor::_readAggregateValueFromInitializerList(
                      toStructDeclRef,
                      MemberFilterStyle::Instance))
             {
+                // A field left out of the list takes the value of its own initializer,
+                // or else the default value of its type.
+                if (ioArgIndex >= argCount)
+                {
+                    auto fieldDecl = fieldDeclRef.getDecl();
+                    if (outToExpr && !hasNonDefaultInitializer(fieldDecl) &&
+                        diagnoseInterfaceDefaultInitialization(
+                            getType(m_astBuilder, fieldDeclRef),
+                            fromInitializerListExpr->loc,
+                            fieldDecl))
+                        return false;
+                    continue;
+                }
+
                 Expr* coercedArg = nullptr;
                 bool argResult = _readValueFromInitializerList(
                     getType(m_astBuilder, fieldDeclRef),
@@ -1395,7 +1504,7 @@ bool SemanticsVisitor::_coerceInitializerList(
     Expr* outInitListExpr = nullptr;
     if (!_readAggregateValueFromInitializerList(
             toType,
-            &outInitListExpr,
+            outToExpr ? &outInitListExpr : nullptr,
             fromInitializerListExpr,
             argIndex))
         return false;

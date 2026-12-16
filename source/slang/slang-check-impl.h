@@ -3338,6 +3338,18 @@ public:
         ConstructorDecl::ConstructorFlavor flavor);
     bool isCStyleType(Type* type, HashSet<Type*>& isVisit);
 
+    /// Returns the interface type of a value that default-initializing a value of `type`
+    /// would create, or null. Such a value has no default. `outField` is set to the
+    /// innermost field without an initializer that holds the value, if any.
+    Type* findDefaultInitializedInterfaceType(Type* type, VarDeclBase*& outField, UInt depth = 0);
+
+    /// Reports an error at `loc` and returns true if default-initializing a value of `type`
+    /// would create a value of interface type. `field` holds the value, if any.
+    bool diagnoseInterfaceDefaultInitialization(
+        Type* type,
+        SourceLoc loc,
+        VarDeclBase* field = nullptr);
+
     void addVisibilityModifier(Decl* decl, DeclVisibility vis);
 
     void checkRayPayloadStructFields(StructDecl* structDecl);

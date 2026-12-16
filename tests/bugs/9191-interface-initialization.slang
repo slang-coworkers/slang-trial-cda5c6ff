@@ -1,4 +1,4 @@
-// This test verifies that a warning is emitted if an interface
+// This test verifies that an error is emitted if an interface
 // variable is initialized with defaults.
 
 //DIAGNOSTIC_TEST:SIMPLE(diag=CHECK): -target hlsl -entry computeMain -stage compute
@@ -35,11 +35,9 @@ struct HelperImpl3 : IHelper
 
 IHelper test(int val)
 {
-    // check for the presense of the warning
-
     IHelper ret = { };
-//CHECK:          ^ initializing an interface variable with defaults is deprecated and may cause unexpected behavior
-//CHECK:          ^ initializing an interface variable with defaults is deprecated and may cause unexpected behavior. Please provide a compatible initializer or leave the variable uninitialized
+//CHECK:          ^ cannot default-initialize a value of interface type 'IHelper'
+//CHECK:          ^ interface type 'IHelper' has no default value
 
     switch (val % 4)
     {
