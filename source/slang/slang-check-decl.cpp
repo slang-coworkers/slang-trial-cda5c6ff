@@ -3141,9 +3141,12 @@ static Expr* constructDefaultConstructorForType(
     }
 
     // At the last, we will check if the type is a C-style type, if it is, we will use empty
-    // initializer list to construct the default constructor.
+    // initializer list to construct the default constructor. That list would be an error when
+    // it has to default-initialize a value of interface type, so such a type has no default.
     HashSet<Type*> visitSet;
-    if (visitor->isCStyleType(type, visitSet))
+    VarDeclBase* interfaceField = nullptr;
+    if (visitor->isCStyleType(type, visitSet) &&
+        !visitor->findDefaultInitializedInterfaceType(type, interfaceField))
     {
         auto initListExpr = visitor->getASTBuilder()->create<InitializerListExpr>();
         initListExpr->loc = loc;
@@ -3227,6 +3230,13 @@ void SemanticsDeclBodyVisitor::checkVarDeclCommon(VarDeclBase* varDecl)
         as<VarDecl>(varDecl))
     {
         varDecl->initExpr = constructDefaultInitExprForType(this, varDecl);
+
+        VarDeclBase* field = nullptr;
+        if (as<DefaultConstructExpr>(varDecl->initExpr))
+            if (auto type = findDefaultInitializedInterfaceType(varDecl->getType(), field))
+                getSink()->diagnose(Diagnostics::ZeroInitializedInterface{
+                    .type = type,
+                    .location = getDiagnosticPos(varDecl->type)});
     }
 
     if (auto initExpr = varDecl->initExpr)
@@ -13227,6 +13237,13 @@ void SemanticsDeclBodyVisitor::visitAggTypeDecl(AggTypeDecl* aggTypeDecl)
         if (!isDefaultInitializableType || varDeclBase->initExpr)
             continue;
         varDeclBase->initExpr = constructDefaultInitExprForType(this, varDeclBase);
+
+        // `IDefaultInitializable` needs a default for every field, and a zero fill cannot make
+        // an interface value.
+        if (as<DefaultConstructExpr>(varDeclBase->initExpr))
+            diagnoseInterfaceDefaultInitialization(
+                varDeclBase->getType(),
+                getDiagnosticPos(varDeclBase->type));
     }
 
     synthesizeCtorBody(structDeclInfo, inheritanceDefaultCtorList, structDecl);

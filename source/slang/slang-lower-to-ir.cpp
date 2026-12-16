@@ -6377,22 +6377,11 @@ struct ExprLoweringVisitorBase : public ExprVisitor<Derived, LoweredValInfo>
 
         // If the initializer list was empty, then the user was
         // asking for default initialization, which should apply
-        // to almost any type...
+        // to almost any type. Semantic checking has already rejected
+        // the exception: a value of interface type has no default.
         //
         if (argCount == 0)
         {
-            // ... However, that "almost" does not count interface
-            // types. Interfaces should not be default-initialized to avoid
-            // unspecified behavior, so we'll warn about it here.
-            if (auto declRefType = as<DeclRefType>(type))
-            {
-                if (auto interfaceDeclRef = declRefType->getDeclRef().as<InterfaceDecl>())
-                {
-                    context->getSink()->diagnose(
-                        Diagnostics::InterfaceDefaultInitializer{.expr = expr});
-                }
-            }
-
             return getDefaultVal(type.type);
         }
 
