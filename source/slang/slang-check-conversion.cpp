@@ -988,8 +988,8 @@ bool SemanticsVisitor::_readAggregateValueFromInitializerList(
                 auto defaultConstructExpr = m_astBuilder->create<DefaultConstructExpr>();
                 defaultConstructExpr->loc = fromInitializerListExpr->loc;
                 defaultConstructExpr->type = QualType(toType);
-
-                *outToExpr = defaultConstructExpr;
+                if (outToExpr)
+                    *outToExpr = defaultConstructExpr;
                 return true;
             }
 
@@ -1395,7 +1395,7 @@ bool SemanticsVisitor::_coerceInitializerList(
     Expr* outInitListExpr = nullptr;
     if (!_readAggregateValueFromInitializerList(
             toType,
-            &outInitListExpr,
+            outToExpr ? &outInitListExpr : nullptr,
             fromInitializerListExpr,
             argIndex))
         return false;
